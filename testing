@@ -1,0 +1,224 @@
+
+
+# with open("hasil_esp32cam2.jpg", "rb") as f:
+#     jpeg_bytes = f.read()
+# processed_image = image_to_nparray(jpeg_bytes)
+# if processed_image is not None:
+#     detected_image = image_detection(processed_image)
+#     jpeg_bytes = encode_to_jpeg(detected_image)
+#     if jpeg_bytes is not None:
+#         with open("hasil_test.jpg", "wb") as f:
+#             f.write(jpeg_bytes)
+#     else:
+#         print("Failed to encode image to JPEG.")
+# else:
+#     print("Failed to convert received bytes to image.")
+
+# width, height = 160, 120
+# with open("esp32_sim_response.bin", "rb") as f:
+#     raw_bytes = f.read()
+
+# # 3. Konversi bytes ke NumPy array (tipe data uint8)
+# # Reshape menjadi (height, width, 3 channels)
+# image_array = np.frombuffer(raw_bytes, dtype=np.uint8).reshape((height, width, 3))
+
+# # 4. PENTING: Ubah urutan warna dari RGB ke BGR agar warna tidak tertukar di OpenCV
+# image_bgr = cv2.cvtColor(image_array, cv2.COLOR_RGB2BGR)
+
+# # 5. Tampilkan menggunakan OpenCV
+# cv2.imshow("ESP32-CAM Simulated Response", image_bgr)
+
+# # Tunggu tombol ditekan agar window tidak langsung tertutup
+# cv2.waitKey(0)
+# cv2.destroyAllWindows()
+
+# img = cv2.imread("salvador-dali-style-260nw-2460359795.jpg")  # BGR
+
+# # Encode ke JPEG (ini kuncinya)
+# success, jpeg = cv2.imencode(
+#     ".jpg",
+#     img,
+#     [cv2.IMWRITE_JPEG_QUALITY, 80]  # ESP32-CAM biasanya 10–80
+# )
+
+# if not success:
+#     raise RuntimeError("Gagal encode JPEG")
+
+# jpeg_bytes = jpeg.tobytes()
+
+
+# with open("hasil_esp32cam2.jpg", "wb") as f:
+#     f.write(jpeg_bytes)
+
+
+# def test():
+#     print("Testing...")
+
+#     with open("image2.jpg", "rb") as f:
+#         jpeg_bytes = f.read()
+
+#     frame = image_to_nparray(jpeg_bytes)
+#     if frame is None:
+#         print("Gagal decode image")
+#         return
+
+#     faces, display_frame, face_crops = image_detection(frame)
+
+#     if len(face_crops) == 0:
+#         print("Tidak ada wajah terdeteksi")
+#         return
+
+#     results = []
+
+#     # === IDENTIFIKASI SETIAP WAJAH ===
+#     for i, face_bgr in enumerate(face_crops):
+#         face_rgb = cv2.cvtColor(face_bgr, cv2.COLOR_BGR2RGB)
+
+#         name, distance = identify_face(face_rgb)
+
+#         if name is None:
+#             results.append({"status": "unknown"})
+#         else:
+#             results.append({"status": "recognized", "name": name, "distance": distance})
+
+#     # === DRAW BOX + LABEL ===
+#     for i, (x, y, w, h) in enumerate(faces):
+#         res = results[i]
+
+#         if res["status"] == "recognized":
+#             attendance_result = record_attendance_safe(res["name"])
+#             res["attendance"] = attendance_result
+#             color = (0, 255, 0)
+#             label = f"{res['name']}"
+#         else:
+#             color = (0, 0, 255)
+#             label = "unknown"
+
+#         cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)
+#         cv2.putText(
+#             frame, label, (x, max(y - 10, 20)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2
+#         )
+
+#     # === SIMPAN HASIL ===
+#     cv2.imwrite("result.jpg", frame)
+#     print("Hasil disimpan ke result.jpg")
+
+#     # DEBUG OUTPUT
+#     for i, r in enumerate(results):
+#         print(f"Face {i}: {r}")
+
+
+
+
+
+# test()
+# def recognize_image_from_esp(face_crops: list[np.ndarray], name: str):
+#     best_distance = float("inf")
+#     best_index = None
+#     threshold = 0.55
+
+#     known_encodings = np.load(f"faces/{name}.npy")
+#     if known_encodings.ndim == 1:
+#         known_encodings = known_encodings.reshape(1, -1)
+
+#     for i, face_bgr in enumerate(face_crops):
+#         face_rgb = cv2.cvtColor(face_bgr, cv2.COLOR_BGR2RGB)
+
+#         encodings = face_recognition.face_encodings(face_rgb)
+#         if len(encodings) != 1:
+#             continue
+
+#         unknown = encodings[0]
+
+#         distances = face_recognition.face_distance(
+#             known_encodings,
+#             unknown
+#         )
+
+#         d = distances.min()
+
+#         if d < best_distance:
+#             best_distance = d
+#             best_index = i
+
+#     # === KEPUTUSAN SETELAH LOOP ===
+#     if best_index is not None and best_distance <= threshold:
+#         return best_index, best_distance, True
+
+#     return None, None, False
+
+# def mjpeg_generator():
+#     while True:
+#         try:
+#             with open("image.jpg", "rb") as f:
+#                 image_bytes = f.read()
+#             image = Image.open(BytesIO(image_bytes))
+#             image = image.resize((320, 240), Image.Resampling.LANCZOS)
+#             img_io = BytesIO()
+#             image.save(img_io, "JPEG", quality=85)
+#             img_io.seek(0)
+#             img_bytes = img_io.read()
+#         except:
+#             img = Image.new('RGB', (320, 240), color=(30, 30, 40))
+#             img_io = BytesIO()
+#             img.save(img_io, 'JPEG')
+#             img_io.seek(0)
+#             img_bytes = img_io.read()
+
+#         yield (
+#             b"--frame\r\n"
+#             b"Content-Type: image/jpeg\r\n\r\n"
+#             + img_bytes
+#             + b"\r\n"
+#         )
+#         time.sleep(0.1)
+
+# @app.get("/stream")
+# def stream_video():
+#     return StreamingResponse(mjpeg_generator(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+# @app.get("/image")
+# def get_image():
+#     try:
+#         with open("image.jpg", "rb") as f:
+#             image_bytes = f.read()
+#         image = Image.open(BytesIO(image_bytes))
+#         image = image.resize((320, 240), Image.Resampling.LANCZOS)
+#         img_io = BytesIO()
+#         image.save(img_io, "JPEG", quality=85)
+#         img_io.seek(0)
+#         return Response(content=img_io.read(), media_type="image/jpeg")
+#     except:
+#         img = Image.new('RGB', (320, 240), color=(30, 30, 40))
+#         img_io = BytesIO()
+#         img.save(img_io, 'JPEG')
+#         img_io.seek(0)
+#         return Response(content=img_io.read(), media_type="image/jpeg")
+
+
+# # @app.get("/stream")
+# # def stream_video():
+# #     return StreamingResponse(
+# #         mjpeg_generator(),
+# #         media_type="multipart/x-mixed-replace; boundary=frame"
+# #     )
+
+
+# # Route tambahan untuk test di browser
+# @app.get("/test")
+# def test():
+#     return {"status": "ok", "message": "Server is running!"}
+
+# # Endpoint untuk single image (lebih mudah untuk debug)
+# @app.get("/image")
+# def get_image():
+#     try:
+#         with open("image.jpg", "rb") as f:
+#             return Response(content=f.read(), media_type="image/jpeg")
+#     except:
+#         # Create blank image jika file tidak ada
+#         img = Image.new('RGB', (320, 240), color='blue')
+#         img_io = BytesIO()
+#         img.save(img_io, 'JPEG')
+#         img_io.seek(0)
+#         return Response(content=img_io.read(), media_type="image/jpeg")
