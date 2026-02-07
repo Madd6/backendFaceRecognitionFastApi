@@ -1,26 +1,40 @@
-# ===== CORE FRAMEWORK =====
-fastapi==0.115.6
-uvicorn[standard]==0.34.0
+# ===== MINIMAL REQUIREMENTS FOR DEPLOYMENT =====
+# Untuk production/cloud deployment seperti Vercel, Railway, Render
 
-# ===== WEBSOCKET =====
-python-multipart==0.0.20
-websockets==14.1
+# Core Framework
+fastapi
+uvicorn[standard]
 
-# ===== COMPUTER VISION & FACE RECOGNITION =====
-opencv-python==4.10.0.84
-face-recognition==1.3.0
-dlib==19.24.6
-Pillow==11.0.0
+# WebSocket & HTTP
+python-multipart
+websockets
+httpx
 
-# ===== NUMERICAL COMPUTING =====
-numpy==1.26.4
+# Computer Vision (lightweight - tanpa dlib)
+opencv-python-headless  # Headless version untuk server
+Pillow
 
-# ===== DATABASE (SUPABASE) =====
-supabase==2.11.1
-postgrest==0.19.1
+# Face Recognition - OPTIONAL
+# Uncomment jika deployment support dlib (butuh build tools)
+# dlib
+# face-recognition
 
-# ===== TIMEZONE =====
-pytz==2024.2
+# Numerical Computing
+numpy<2.0.0  # Face recognition belum support numpy 2.x
 
-# ===== ASYNC SUPPORT =====
-httpx==0.28.1
+# Database
+supabase
+postgrest
+
+# Timezone
+pytz
+
+# ===== NOTES =====
+# 1. opencv-python-headless: Tanpa GUI, lebih ringan untuk server
+# 2. dlib: Butuh C++ compiler, tidak semua platform support
+# 3. face-recognition: Depend on dlib, skip jika deployment gagal
+#
+# Alternatif jika face-recognition tidak bisa di-install:
+# - Gunakan deepface atau facenet-pytorch (lebih ringan)
+# - Deploy face recognition di server terpisah
+# - Gunakan cloud API seperti AWS Rekognition atau Azure Face API
