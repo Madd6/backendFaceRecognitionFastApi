@@ -1,31 +1,41 @@
+import asyncio
 import json
 import os
 import re
 import secrets
 import time
-import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from datetime import time as dt_time
 from io import BytesIO
 from threading import Lock
-import pytz
+
 import cv2
 import face_recognition
 import numpy as np
+import pytz
+from fastapi.responses import (
+    HTMLResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from PIL import Image
-from fastapi import Cookie, FastAPI, WebSocket, WebSocketDisconnect, Request
-from fastapi.responses import Response, StreamingResponse, HTMLResponse, RedirectResponse
 from supabase import create_client
 
+from fastapi import Cookie, FastAPI, Request, WebSocket, WebSocketDisconnect
+
 TIMEZONE = pytz.timezone("Asia/Jakarta")  # Sesuaikan timezone Anda
-OPERATION_START = dt_time(6, 0)   # 06:00
-OPERATION_END = dt_time(8, 0)     # 08:00
+OPERATION_START = dt_time(6, 0)  # 06:00
+OPERATION_END = dt_time(8, 0)  # 08:00
+
 
 def is_operation_hours() -> bool:
     """Cek apakah sekarang dalam jam operasional"""
     now = datetime.now(TIMEZONE).time()
     return OPERATION_START <= now <= OPERATION_END
+
+
 # ============================================================
 # CONFIG
 # ============================================================
@@ -61,13 +71,14 @@ class FrameBuffer:
     Simpan frame terbaru di memory.
     Thread-safe pakai Lock.
     """
+
     def __init__(self):
-        self.frame: np.ndarray | None = None       # raw frame dari ESP32
+        self.frame: np.ndarray | None = None  # raw frame dari ESP32
         self.display_frame: np.ndarray | None = None  # frame + bounding box
-        self.faces = []                             # list (x,y,w,h)
-        self.face_crops: list[np.ndarray] = []      # cropped wajah
+        self.faces = []  # list (x,y,w,h)
+        self.face_crops: list[np.ndarray] = []  # cropped wajah
         self.lock = Lock()
-        self.jpeg_bytes: bytes | None = None        # encoded JPEG untuk stream
+        self.jpeg_bytes: bytes | None = None  # encoded JPEG untuk stream
 
     def update(self, frame, display_frame, faces, face_crops, jpeg_bytes):
         with self.lock:
@@ -91,6 +102,7 @@ class FrameBuffer:
         with self.lock:
             return self.jpeg_bytes
 
+
 buffer = FrameBuffer()
 
 
@@ -98,8 +110,9 @@ buffer = FrameBuffer()
 # KNOWN FACES — cache di memory
 # ============================================================
 KNOWN_ENCODINGS: list[np.ndarray] = []
-KNOWN_USERS: list[dict] = []       # [{"user_id": ..., "user_name": ...}]
-faces_lock = Lock()                # lock untuk update KNOWN
+KNOWN_USERS: list[dict] = []  # [{"user_id": ..., "user_name": ...}]
+faces_lock = Lock()  # lock untuk update KNOWN
+
 
 def load_all_faces():
     """Load semua enrolled faces dari DB + file .npy"""
@@ -130,19 +143,19 @@ def load_all_faces():
 
             for e in encs:
                 new_encodings.append(e)
-                new_users.append({
-                    "user_id": u["id"],
-                    "user_name": u["user_name"]
-                })
+                new_users.append({"user_id": u["id"], "user_name": u["user_name"]})
 
         with faces_lock:
             KNOWN_ENCODINGS = new_encodings
             KNOWN_USERS = new_users
 
-        print(f"✅ Loaded {len(new_encodings)} encodings, {len(set(u['user_name'] for u in new_users))} user")
+        print(
+            f"✅ Loaded {len(new_encodings)} encodings, {len(set(u['user_name'] for u in new_users))} user"
+        )
 
     except Exception as e:
         print(f"❌ load_all_faces error: {e}")
+
 
 # Load saat startup
 load_all_faces()
@@ -154,12 +167,14 @@ load_all_faces()
 def normalize_name(name: str) -> str:
     return re.sub(r"[^a-z0-9_]", "_", name.strip().lower())
 
+
 def is_valid_image(image_bytes: bytes) -> bool:
     try:
         Image.open(BytesIO(image_bytes)).verify()
         return True
     except Exception:
         return False
+
 
 def encode_to_jpeg(frame: np.ndarray, quality: int = 85) -> bytes | None:
     success, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
@@ -178,7 +193,7 @@ def detect_faces(frame: np.ndarray):
     faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4)
 
     face_crops = []
-    for (x, y, w, h) in faces:
+    for x, y, w, h in faces:
         pad = int(0.2 * w)
         x1 = max(0, x - pad)
         y1 = max(0, y - pad)
@@ -188,7 +203,10 @@ def detect_faces(frame: np.ndarray):
 
     return faces, face_crops
 
-def draw_boxes(frame: np.ndarray, faces, labels: list[tuple[str, tuple]] | None = None) -> np.ndarray:
+
+def draw_boxes(
+    frame: np.ndarray, faces, labels: list[tuple[str, tuple]] | None = None
+) -> np.ndarray:
     """
     Draw bounding box. Kalau labels None, box kuning polos.
     labels: list of (text, color_bgr)
@@ -202,8 +220,15 @@ def draw_boxes(frame: np.ndarray, faces, labels: list[tuple[str, tuple]] | None 
 
         cv2.rectangle(display, (x, y), (x + w, y + h), color, 2)
         if text:
-            cv2.putText(display, text, (x, max(y - 10, 15)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+            cv2.putText(
+                display,
+                text,
+                (x, max(y - 10, 15)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.6,
+                color,
+                2,
+            )
     return display
 
 
@@ -238,7 +263,7 @@ def identify_face_sync(face_bgr: np.ndarray) -> dict:
             "status": "recognized",
             "user_id": user["user_id"],
             "name": user["user_name"],
-            "distance": round(best_distance, 4)
+            "distance": round(best_distance, 4),
         }
 
     return {"status": "unknown"}
@@ -275,12 +300,14 @@ def record_attendance_sync(user_id: str, user_name: str) -> dict:
         if existing.data:
             return {"status": "already_checked_in", "date": today.isoformat()}
 
-        supabase.table("attendance").insert({
-            "user_id": user_id,
-            "user_name": user_name,
-            "checkin_date": today.isoformat(),
-            "checkin_time": now.strftime("%H:%M:%S"),
-        }).execute()
+        supabase.table("attendance").insert(
+            {
+                "user_id": user_id,
+                "user_name": user_name,
+                "checkin_date": today.isoformat(),
+                "checkin_time": now.strftime("%H:%M:%S"),
+            }
+        ).execute()
 
         return {
             "status": "checked_in",
@@ -343,10 +370,9 @@ def do_enroll_sync(face_crop: np.ndarray, user_id: str, user_name: str) -> bool:
     print(f"✅ Enroll #{len(all_enc)} untuk '{user_name}'")
 
     # Update DB
-    supabase.table("users").update({
-        "face_file": filename,
-        "is_enrolled": True
-    }).eq("id", user_id).execute()
+    supabase.table("users").update({"face_file": filename, "is_enrolled": True}).eq(
+        "id", user_id
+    ).execute()
 
     return True
 
@@ -378,6 +404,7 @@ class ConnectionManager:
         for ws in dead:
             self.disconnect(ws)
 
+
 manager = ConnectionManager()
 
 
@@ -385,13 +412,14 @@ manager = ConnectionManager()
 # SESSION — state untuk enroll
 # ============================================================
 SESSION = {
-    "mode": None,              # "ENROLL" | None
+    "mode": None,  # "ENROLL" | None
     "user_id": None,
     "user_name": None,
     "enroll_count": 0,
     "capture_requested": False,
-    "processing": False,       # anti double-process
+    "processing": False,  # anti double-process
 }
+
 
 def reset_session():
     SESSION["mode"] = None
@@ -400,6 +428,7 @@ def reset_session():
     SESSION["enroll_count"] = 0
     SESSION["capture_requested"] = False
     SESSION["processing"] = False
+
 
 async def schedule_broadcaster():
     """
@@ -420,6 +449,7 @@ async def schedule_broadcaster():
             print(f"📢 Schedule broadcast: {message}")
             last_state = current_state
 
+
 # ============================================================
 # WEBSOCKET — 2 endpoint terpisah
 # ============================================================
@@ -428,6 +458,7 @@ async def schedule_broadcaster():
 # ESP32 connect ke /ws/stream, kirim bytes terus-terusan
 # Server: decode → detect → draw box → save ke buffer
 # TIDAK ada blocking call di sini
+
 
 @app.websocket("/ws/stream")
 async def ws_stream(websocket: WebSocket):
@@ -465,9 +496,11 @@ async def ws_stream(websocket: WebSocket):
                 buffer.update(frame, display, faces, face_crops, jpeg)
 
                 # Kalau sedang enroll dan capture_requested, trigger proses
-                if (SESSION["mode"] == "ENROLL" and
-                    SESSION["capture_requested"] and
-                    not SESSION["processing"]):
+                if (
+                    SESSION["mode"] == "ENROLL"
+                    and SESSION["capture_requested"]
+                    and not SESSION["processing"]
+                ):
                     asyncio.create_task(process_enroll_capture())
 
             # ===== TERIMA TEXT (commands dari ESP32) =====
@@ -476,7 +509,9 @@ async def ws_stream(websocket: WebSocket):
 
                 # Query: isWorkingTime?
                 if text == "isWorkingTime?":
-                    response = "itsWorkingTime" if is_operation_hours() else "notWorkingTime"
+                    response = (
+                        "itsWorkingTime" if is_operation_hours() else "notWorkingTime"
+                    )
                     await websocket.send_text(response)
                     print(f"📞 ESP32 query working time → {response}")
                     continue
@@ -503,6 +538,7 @@ async def ws_stream(websocket: WebSocket):
 # Dashboard connect ke /ws/cmd, kirim command text
 # Server: proses command, broadcast hasil
 
+
 @app.websocket("/ws/cmd")
 async def ws_cmd(websocket: WebSocket):
     await manager.connect(websocket)
@@ -523,36 +559,50 @@ async def ws_cmd(websocket: WebSocket):
                     await manager.broadcast_text(json.dumps({"type": "stop"}))
                     continue
                 if text == "isWorkingTime?":
-                    response = "itsWorkingTime" if is_operation_hours() else "notWorkingTime"
+                    response = (
+                        "itsWorkingTime" if is_operation_hours() else "notWorkingTime"
+                    )
                     await websocket.send_text(response)
                     print(f"📞 ESP32 query working time → {response}")
                     continue
                 if text == "ForceStart":
-                    await manager.broadcast_text(json.dumps({
-                            "type": "command",
-                            "target": "esp32",
-                            "action": "START",
-                        }))
+                    await manager.broadcast_text(
+                        json.dumps(
+                            {
+                                "type": "command",
+                                "target": "esp32",
+                                "action": "START",
+                            }
+                        )
+                    )
                     print(f"📞 ESP32 ForceStart command received")
                     continue
 
                 if text == "ForceStop":
-                    await manager.broadcast_text(json.dumps({
-                            "type": "command",
-                            "target": "esp32",
-                            "action": "STOP",
-                        }))
+                    await manager.broadcast_text(
+                        json.dumps(
+                            {
+                                "type": "command",
+                                "target": "esp32",
+                                "action": "STOP",
+                            }
+                        )
+                    )
                     print(f"📞 ESP32 ForceStop command received")
                     continue
                 # ---- RECOGNIZE ----
                 if text == "recognize":
                     if not is_operation_hours():
-                        await manager.broadcast_text(json.dumps({
-                            "type": "command",
-                            "target": "esp32",
-                            "action": "TEMP_START",
-                            "timeout": 10  # FIX: Tambahkan ini!
-                        }))
+                        await manager.broadcast_text(
+                            json.dumps(
+                                {
+                                    "type": "command",
+                                    "target": "esp32",
+                                    "action": "TEMP_START",
+                                    "timeout": 10,  # FIX: Tambahkan ini!
+                                }
+                            )
+                        )
 
                         print("⏳ Waiting for stream to start...")
                         await asyncio.sleep(2.5)
@@ -560,29 +610,36 @@ async def ws_cmd(websocket: WebSocket):
                     faces, face_crops = buffer.get_latest_crops()
 
                     if len(face_crops) == 0:
-                        await websocket.send_text(json.dumps({
-                            "type": "recognize_result",
-                            "status": "no_face",
-                            "message": "Tidak ada wajah terdeteksi"
-                        }))
+                        await websocket.send_text(
+                            json.dumps(
+                                {
+                                    "type": "recognize_result",
+                                    "status": "no_face",
+                                    "message": "Tidak ada wajah terdeteksi",
+                                }
+                            )
+                        )
                         if not is_operation_hours():
                             print("🛑 Stopping temporary stream (no face detected)")
-                            await manager.broadcast_text(json.dumps({
-                                "type": "command",
-                                "target": "esp32",
-                                "action": "STOP"
-                            }))
+                            await manager.broadcast_text(
+                                json.dumps(
+                                    {
+                                        "type": "command",
+                                        "target": "esp32",
+                                        "action": "STOP",
+                                    }
+                                )
+                            )
                         continue
 
                     # Jalankan di background thread
-                    await websocket.send_text(json.dumps({
-                        "type": "recognize_status",
-                        "message": "Memproses..."
-                    }))
-
-                    asyncio.create_task(
-                        run_recognize_task(faces, face_crops)
+                    await websocket.send_text(
+                        json.dumps(
+                            {"type": "recognize_status", "message": "Memproses..."}
+                        )
                     )
+
+                    asyncio.create_task(run_recognize_task(faces, face_crops))
                     continue
 
                 # ---- JSON COMMAND ----
@@ -597,43 +654,48 @@ async def ws_cmd(websocket: WebSocket):
                 if cmd == "start_enroll":
                     nama = (data.get("nama") or "").strip()
                     if not nama:
-                        await websocket.send_text(json.dumps({
-                            "type": "error",
-                            "message": "Nama tidak boleh kosong"
-                        }))
+                        await websocket.send_text(
+                            json.dumps(
+                                {"type": "error", "message": "Nama tidak boleh kosong"}
+                            )
+                        )
                         continue
 
-                    if not re.match(r'^[a-zA-Z0-9_ ]+$', nama):
-                        await websocket.send_text(json.dumps({
-                            "type": "error",
-                            "message": "Nama tidak valid"
-                        }))
+                    if not re.match(r"^[a-zA-Z0-9_ ]+$", nama):
+                        await websocket.send_text(
+                            json.dumps({"type": "error", "message": "Nama tidak valid"})
+                        )
                         continue
 
                     # Get or create user di DB
                     try:
-                        user, created = await asyncio.to_thread(get_or_create_user_sync, nama)
+                        user, created = await asyncio.to_thread(
+                            get_or_create_user_sync, nama
+                        )
                     except Exception as e:
-                        await websocket.send_text(json.dumps({
-                            "type": "error",
-                            "message": str(e)
-                        }))
+                        await websocket.send_text(
+                            json.dumps({"type": "error", "message": str(e)})
+                        )
                         continue
 
                     # Cek apakah sudah fully enrolled
                     face_file = user.get("face_file")
                     if face_file:
-                      npy_path = os.path.join(FACES_DIR, face_file)
-                      if os.path.isfile(npy_path):
-                          existing = np.load(npy_path)
-                          if existing.ndim == 1:
-                              existing = existing.reshape(1, -1)
-                          if len(existing) >= ENROLL_TARGET:
-                              await websocket.send_text(json.dumps({
-                                  "type": "error",
-                                  "message": f"'{nama}' sudah ter-enroll ({len(existing)} encodings)"
-                              }))
-                              continue
+                        npy_path = os.path.join(FACES_DIR, face_file)
+                        if os.path.isfile(npy_path):
+                            existing = np.load(npy_path)
+                            if existing.ndim == 1:
+                                existing = existing.reshape(1, -1)
+                            if len(existing) >= ENROLL_TARGET:
+                                await websocket.send_text(
+                                    json.dumps(
+                                        {
+                                            "type": "error",
+                                            "message": f"'{nama}' sudah ter-enroll ({len(existing)} encodings)",
+                                        }
+                                    )
+                                )
+                                continue
                     # npy_path = os.path.join(FACES_DIR, user.get("face_file") or "")
                     # if os.path.exists(npy_path):
                     #     existing = np.load(npy_path)
@@ -652,12 +714,16 @@ async def ws_cmd(websocket: WebSocket):
                     SESSION["user_name"] = nama
                     SESSION["enroll_count"] = 0
 
-                    await manager.broadcast_text(json.dumps({
-                        "type": "enroll_started",
-                        "name": nama,
-                        "count": 0,
-                        "total": ENROLL_TARGET
-                    }))
+                    await manager.broadcast_text(
+                        json.dumps(
+                            {
+                                "type": "enroll_started",
+                                "name": nama,
+                                "count": 0,
+                                "total": ENROLL_TARGET,
+                            }
+                        )
+                    )
                     print(f"🔵 Enroll started: '{nama}'")
 
                 # ---- CAPTURE (dari dashboard) ----
@@ -680,6 +746,7 @@ async def ws_cmd(websocket: WebSocket):
 # ============================================================
 # BACKGROUND TASKS
 # ============================================================
+
 
 async def run_recognize_task(faces, face_crops: list[np.ndarray]):
     """Recognition + attendance di background thread, broadcast hasilnya"""
@@ -706,30 +773,36 @@ async def run_recognize_task(faces, face_crops: list[np.ndarray]):
                 buffer.jpeg_bytes = jpeg
 
         # Broadcast hasil
-        await manager.broadcast_text(json.dumps({
-            "type": "recognize_result",
-            "faces": results
-        }))
+        await manager.broadcast_text(
+            json.dumps({"type": "recognize_result", "faces": results})
+        )
         print(f"🎯 Recognize done: {[r.get('name', 'unknown') for r in results]}")
         if not is_operation_hours():
-            await manager.broadcast_text(json.dumps({
-                  "type": "command",
-                  "target": "esp32",
-                  "action": "STOP",
-              }))
+            await manager.broadcast_text(
+                json.dumps(
+                    {
+                        "type": "command",
+                        "target": "esp32",
+                        "action": "STOP",
+                    }
+                )
+            )
 
     except Exception as e:
         print(f"❌ Recognition error: {e}")
-        await manager.broadcast_text(json.dumps({
-            "type": "error",
-            "message": f"Recognition error: {str(e)}"
-        }))
+        await manager.broadcast_text(
+            json.dumps({"type": "error", "message": f"Recognition error: {str(e)}"})
+        )
         if not is_operation_hours():
-            await manager.broadcast_text(json.dumps({
-                "type": "command",
-                "target": "esp32",
-                "action": "STOP",
-            }))
+            await manager.broadcast_text(
+                json.dumps(
+                    {
+                        "type": "command",
+                        "target": "esp32",
+                        "action": "STOP",
+                    }
+                )
+            )
 
 
 async def process_enroll_capture():
@@ -741,25 +814,27 @@ async def process_enroll_capture():
         _, face_crops = buffer.get_latest_crops()
 
         if len(face_crops) != 1:
-            await manager.broadcast_text(json.dumps({
-                "type": "enroll_warning",
-                "message": f"Ditemukan {len(face_crops)} wajah. Harus tepat 1."
-            }))
+            await manager.broadcast_text(
+                json.dumps(
+                    {
+                        "type": "enroll_warning",
+                        "message": f"Ditemukan {len(face_crops)} wajah. Harus tepat 1.",
+                    }
+                )
+            )
             return
 
         # Jalankan enroll di thread (blocking: face_recognition + DB)
         success = await asyncio.to_thread(
-            do_enroll_sync,
-            face_crops[0],
-            SESSION["user_id"],
-            SESSION["user_name"]
+            do_enroll_sync, face_crops[0], SESSION["user_id"], SESSION["user_name"]
         )
 
         if not success:
-            await manager.broadcast_text(json.dumps({
-                "type": "enroll_warning",
-                "message": "Gagal enroll. Coba lagi."
-            }))
+            await manager.broadcast_text(
+                json.dumps(
+                    {"type": "enroll_warning", "message": "Gagal enroll. Coba lagi."}
+                )
+            )
             return
 
         SESSION["enroll_count"] += 1
@@ -767,12 +842,16 @@ async def process_enroll_capture():
         print(f"📸 Enroll progress: {count}/{ENROLL_TARGET}")
 
         # Kirim progress
-        await manager.broadcast_text(json.dumps({
-            "type": "enroll_progress",
-            "count": count,
-            "total": ENROLL_TARGET,
-            "name": SESSION["user_name"]
-        }))
+        await manager.broadcast_text(
+            json.dumps(
+                {
+                    "type": "enroll_progress",
+                    "count": count,
+                    "total": ENROLL_TARGET,
+                    "name": SESSION["user_name"],
+                }
+            )
+        )
 
         # Cek selesai
         if count >= ENROLL_TARGET:
@@ -782,20 +861,23 @@ async def process_enroll_capture():
             # Reload faces di memory
             await asyncio.to_thread(load_all_faces)
 
-            await manager.broadcast_text(json.dumps({
-                "type": "enroll_done",
-                "name": nama,
-                "message": f"Enroll '{nama}' selesai!"
-            }))
+            await manager.broadcast_text(
+                json.dumps(
+                    {
+                        "type": "enroll_done",
+                        "name": nama,
+                        "message": f"Enroll '{nama}' selesai!",
+                    }
+                )
+            )
             await manager.broadcast_text(json.dumps({"type": "stop"}))
             print(f"✅ Enroll selesai: '{nama}'")
 
     except Exception as e:
         print(f"❌ Enroll error: {e}")
-        await manager.broadcast_text(json.dumps({
-            "type": "error",
-            "message": f"Enroll error: {str(e)}"
-        }))
+        await manager.broadcast_text(
+            json.dumps({"type": "error", "message": f"Enroll error: {str(e)}"})
+        )
     finally:
         SESSION["processing"] = False
 
@@ -804,20 +886,15 @@ async def process_enroll_capture():
 # SUPABASE HELPERS (sync, untuk di-thread)
 # ============================================================
 def get_or_create_user_sync(user_name: str) -> tuple[dict, bool]:
-    existing = (
-        supabase.table("users")
-        .select("*")
-        .eq("user_name", user_name)
-        .execute()
-    )
+    existing = supabase.table("users").select("*").eq("user_name", user_name).execute()
     if existing.data:
         return existing.data[0], False
 
-    res = supabase.table("users").insert({
-        "user_name": user_name,
-        "is_enrolled": False,
-        "face_file": None
-    }).execute()
+    res = (
+        supabase.table("users")
+        .insert({"user_name": user_name, "is_enrolled": False, "face_file": None})
+        .execute()
+    )
 
     if not res.data:
         raise RuntimeError("Gagal membuat user")
@@ -833,15 +910,12 @@ def stream_video():
         while True:
             jpeg = buffer.get_jpeg()
             if jpeg:
-                yield (
-                    b"--frame\r\n"
-                    b"Content-Type: image/jpeg\r\n\r\n"
-                    + jpeg
-                    + b"\r\n"
-                )
+                yield (b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n")
             time.sleep(0.05)  # ~20 FPS max
 
-    return StreamingResponse(generator(), media_type="multipart/x-mixed-replace; boundary=frame")
+    return StreamingResponse(
+        generator(), media_type="multipart/x-mixed-replace; boundary=frame"
+    )
 
 
 @app.get("/image")
@@ -850,7 +924,7 @@ def get_image():
     if jpeg:
         return Response(content=jpeg, media_type="image/jpeg")
     # Fallback blank
-    blank = Image.new('RGB', (320, 240), color=(20, 20, 30))
+    blank = Image.new("RGB", (320, 240), color=(20, 20, 30))
     buf = BytesIO()
     blank.save(buf, "JPEG")
     return Response(content=buf.getvalue(), media_type="image/jpeg")
@@ -866,15 +940,18 @@ async def login(request: Request):
         token = secrets.token_hex(32)
         active_sessions.add(token)
         resp = Response(
-            content=json.dumps({"status": "success"}),
-            media_type="application/json"
+            content=json.dumps({"status": "success"}), media_type="application/json"
         )
-        resp.set_cookie("session_token", token, httponly=True, samesite="lax", max_age=86400)
+        resp.set_cookie(
+            "session_token", token, httponly=True, samesite="lax", max_age=86400
+        )
         return resp
     return Response(
         content=json.dumps({"status": "error", "message": "Invalid credentials"}),
-        status_code=401, media_type="application/json"
+        status_code=401,
+        media_type="application/json",
     )
+
 
 @app.post("/auth/logout")
 async def logout(session_token: str = Cookie(default=None)):
@@ -884,13 +961,15 @@ async def logout(session_token: str = Cookie(default=None)):
     resp.delete_cookie("session_token")
     return resp
 
+
 @app.get("/auth/check")
 async def check_auth(session_token: str = Cookie(default=None)):
     if session_token and session_token in active_sessions:
         return {"authenticated": True}
     return Response(
         content=json.dumps({"authenticated": False}),
-        status_code=401, media_type="application/json"
+        status_code=401,
+        media_type="application/json",
     )
 
 
@@ -1427,7 +1506,7 @@ html_detail = """
     </html>
     """
 
-#================= HALAMAN LOGIN =================
+# ================= HALAMAN LOGIN =================
 html_login = """
     <!DOCTYPE html>
     <html lang="id">
@@ -2504,21 +2583,26 @@ document.addEventListener('keydown', (e) => {
 </body>
 </html>
 """
+
+
 # ================= ROUTES =================
 @app.get("/", response_class=HTMLResponse)
 async def get_rekap():
     """Halaman rekap bulanan"""
     return html_rekap
 
+
 @app.get("/detail", response_class=HTMLResponse)
 async def get_detail():
     """Halaman detail absensi per nama"""
     return html_detail
 
+
 @app.get("/login", response_class=HTMLResponse)
 def login_page():
     """Halaman login - PUBLIC"""
     return html_login
+
 
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard(session_token: str = Cookie(default=None)):
@@ -2531,8 +2615,10 @@ def dashboard(session_token: str = Cookie(default=None)):
     # Sudah login → tampilkan dashboard
     return html_dashboard
 
+
 # ============= USER MANAGEMENT PAGE =============
 # Tambahkan route ini di file main.py Anda
+
 
 @app.get("/users")
 def users_page(session_token: str = Cookie(default=None)):
@@ -3451,20 +3537,26 @@ def users_page(session_token: str = Cookie(default=None)):
     </html>
     """)
 
+
 def generate_token():
     """Generate unique session token"""
     return secrets.token_hex(32)
+
+
 def get_admin_from_cookie(session_token: str = Cookie(default=None)):
     """Check apakah session token valid"""
     if session_token and session_token in active_sessions:
         return True
     return False
 
+
 def require_admin(session_token: str = Cookie(default=None)):
     """Dependency: redirect ke login jika belum login"""
     if not session_token or session_token not in active_sessions:
         return None  # Belum login
     return True  # Sudah login
+
+
 # ============= AUTH ROUTES =============
 @app.post("/auth/login")
 async def login(request: Request):
@@ -3479,7 +3571,7 @@ async def login(request: Request):
 
         response = Response(
             content=json.dumps({"status": "success", "message": "Login successful"}),
-            media_type="application/json"
+            media_type="application/json",
         )
         # Set HttpOnly cookie - tidak bisa diakses JavaScript
         response.set_cookie(
@@ -3487,15 +3579,16 @@ async def login(request: Request):
             value=token,
             httponly=True,
             samesite="lax",
-            max_age=86400  # 24 jam
+            max_age=86400,  # 24 jam
         )
         return response
     else:
         return Response(
             content=json.dumps({"status": "error", "message": "Invalid credentials"}),
             status_code=401,
-            media_type="application/json"
+            media_type="application/json",
         )
+
 
 @app.post("/auth/logout")
 async def logout(session_token: str = Cookie(default=None)):
@@ -3507,6 +3600,7 @@ async def logout(session_token: str = Cookie(default=None)):
     response.delete_cookie(key="session_token")
     return response
 
+
 @app.get("/auth/check")
 async def check_auth(session_token: str = Cookie(default=None)):
     """Check status login (dipakai oleh JS)"""
@@ -3515,8 +3609,11 @@ async def check_auth(session_token: str = Cookie(default=None)):
     return Response(
         content=json.dumps({"authenticated": False}),
         status_code=401,
-        media_type="application/json"
+        media_type="application/json",
     )
+
+
 if __name__ == "__main__":
-import uvicorn
-uvicorn.run(app, host="0.0.0.0", port=8000)
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=8000)

@@ -1,0 +1,26 @@
+# ===== CORE FRAMEWORK =====
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+
+# ===== WEBSOCKET =====
+python-multipart==0.0.20
+websockets==14.1
+
+# ===== COMPUTER VISION & FACE RECOGNITION =====
+opencv-python==4.10.0.84
+face-recognition==1.3.0
+dlib==19.24.6
+Pillow==11.0.0
+
+# ===== NUMERICAL COMPUTING =====
+numpy==1.26.4
+
+# ===== DATABASE (SUPABASE) =====
+supabase==2.11.1
+postgrest==0.19.1
+
+# ===== TIMEZONE =====
+pytz==2024.2
+
+# ===== ASYNC SUPPORT =====
+httpx==0.28.1
